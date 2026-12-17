@@ -6,16 +6,17 @@
 
 Arkanoid is a block breaker video game. Its plot involves the starship Arkanoid being attacked by a mysterious entity from space named DOH. A small paddle-shaped craft, the Vaus, is ejected from the Arkanoid.
 
-### How to build
+### How to run
+
+```sh
+make run
+```
+
+`make build` only builds the game, `make clean` removes the build folder. Without make:
 
 ```sh
 cmake -S . -B build
 cmake --build build
-```
-
-### How to run
-
-```sh
 ./build/arkanoid/arkanoid
 ```
 

@@ -21,14 +21,19 @@ cmake --build build
 
 ### Features
 
-- Particles on brick explosion
-- Speed increase on level completion
-- Brick color interpolation
+- 8 level layouts (see [levels.h](src/levels.h)), the ball gets faster on every level
+- Bricks that take 2-3 hits and indestructible bricks
+- Bonuses: wide bar (W), multi-ball (M), slow ball (S), extra life (+1)
+- Combo: every brick destroyed without touching the bar is worth more, up to x10
+- High score, saved to `~/.arkanoid_highscore`
+- Particles, ball trail and screen shake
 
 ### Controls
 
-- Arrow keys to move
-- Space to start
+- Mouse or arrow keys to move
+- Space or left click to launch the ball
+- P to pause, the game also pauses when the window loses focus
+- Esc to quit
 
 ### License
 

@@ -1083,6 +1083,7 @@ static void InitBar(void) {
 }
 
 void InitGame(void) {
+  SetTraceLogLevel(LOG_WARNING);
   SetConfigFlags(FLAG_VSYNC_HINT);
   InitWindow(WIDTH, HEIGHT, "Arkanoid");
   // Fallback limit in case the driver ignores vsync

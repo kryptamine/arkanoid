@@ -25,6 +25,16 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(raylib)
 
+# Silence compiler warnings in third-party code
+foreach (lib raylib glfw)
+    if (TARGET ${lib})
+        get_target_property(is_imported ${lib} IMPORTED)
+        if (NOT is_imported AND NOT MSVC)
+            target_compile_options(${lib} PRIVATE -w)
+        endif()
+    endif()
+endforeach()
+
 # Our Project
 add_executable(${PROJECT_NAME})
 add_subdirectory(src)

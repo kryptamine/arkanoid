@@ -1,10 +1,17 @@
-cmake_minimum_required(VERSION 3.12...3.30)
+cmake_minimum_required(VERSION 3.24...3.30)
 project(arkanoid)
 
 include(FetchContent)
 
 # Generate compile_commands.json
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# raylib 5.0 declares compatibility with CMake < 3.5, which CMake 4 rejects
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 # Dependencies
 set(RAYLIB_VERSION 5.0)

@@ -16,7 +16,7 @@ cmake --build build
 ### How to run
 
 ```sh
-./build/arkanoid
+./build/arkanoid/arkanoid
 ```
 
 ### Features

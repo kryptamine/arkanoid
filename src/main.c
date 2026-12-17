@@ -3,12 +3,10 @@
 #include "resources/hit.h"
 #include "resources/loose.h"
 #include "resources/reset.h"
-#include <complex.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #define WIDTH 1024
 #define HEIGHT 768
@@ -17,35 +15,40 @@
 
 #define BAR_HEIGHT 20
 #define BAR_WIDTH 150
-#define BAR_SPEED 10.0f
-#define INITIAL_BAR_Y HEIGHT - (HEIGHT * 0.1f)
+#define BAR_SPEED 1000.0f // px/s
+#define INITIAL_BAR_Y (HEIGHT - (HEIGHT * 0.1f))
 
 #define BALL_RADIUS 10
-#define BALL_SPEED 4.0f
+// Ball speeds are in px/s. MAX_BALL_SPEED * TICK must stay below BALL_RADIUS,
+// otherwise the ball can tunnel through bricks.
+#define BALL_SPEED 500.0f
+#define SPEED_INCREMENT 100.0f
+#define MAX_BALL_SPEED 1200.0f
+#define MAX_BOUNCE_ANGLE (60.0f * DEG2RAD)
 
-#define INITIAL_BALL_Y INITIAL_BAR_Y - BALL_RADIUS
-#define INITIAL_BALL_X WIDTH / 2.0f
+#define INITIAL_BALL_Y (INITIAL_BAR_Y - BALL_RADIUS)
+
+// Physics runs at a fixed rate, independent of the rendering frame rate
+#define TICK (1.0f / 240.0f)
+#define MAX_FRAME_TIME 0.1f
 
 #define ROWS_COUNT 5
 #define COLS_COUNT 5
 #define BRICK_WIDTH 100
 #define BRICK_HEIGHT 20
-#define BRICK_GAP 10
 #define BRICK_PADDING 25
 #define BRICKS_TOP_PADDING 80
 #define BRICKS_LEFT_PADDING                                                    \
-  (WIDTH - (BRICK_WIDTH + BRICK_PADDING) * ROWS_COUNT) / 2.0f
+  ((WIDTH - (BRICK_WIDTH + BRICK_PADDING) * COLS_COUNT + BRICK_PADDING) / 2.0f)
 
 #define SCORE_PADDING 35.0f
 #define MAX_PARTICLES 200
 
 #define PARTICLE_LIFESPAN 1.0f
 #define PARTICLE_RADIUS 3.0f
-#define PARTICLES_COUNT 200
+#define PARTICLE_GRAVITY 72.0f // px/s^2
 
-#define SPEED_INCREMENT 1.0f
-
-#define GRAVITY 0.02f
+#define BRICK_FADE_TIME 1.0f
 
 // Messages
 #define INIT_MESSAGE "Press Space to Start"
@@ -91,7 +94,6 @@ static Ball ball = {0};
 static int score = 0;
 static int level = 1;
 static int bricksLeft = ROWS_COUNT * COLS_COUNT;
-static int speedIncrement = 0;
 static int lives = 3;
 
 // Sounds
@@ -105,12 +107,14 @@ static void DrawScore(void);
 static void DrawBricks(void);
 static void DrawParticles(void);
 static void UpdateGameFrame(void);
-static void ResetGame(void);
+static void StartRound(void);
+static void StartLevel(void);
+static void UpdateTick(void);
 static void ResetBall(void);
+static float GetBallSpeed(void);
 static void ResetBricks(void);
-static void ResetParticles(void);
 static void HandleBricksFade(void);
-static bool HandleBricksCollision(void);
+static void HandleBricksCollision(void);
 static bool HandleBordersCollision(void);
 static void HandleSpaceKeyPressed(void);
 static void HandleArrowKeysPressed(void);
@@ -160,7 +164,7 @@ void DrawGameOverMessage() {
 
 void DrawLevel() {
   char levelText[50];
-  sprintf(levelText, "Level: %d", level);
+  snprintf(levelText, sizeof(levelText), "Level: %d", level);
   int textWidth = MeasureText(levelText, FONT_SIZE);
   int posX = WIDTH - 160;
 
@@ -169,7 +173,7 @@ void DrawLevel() {
 
 void DrawScore() {
   char scoreText[50];
-  sprintf(scoreText, "Score: %d", score);
+  snprintf(scoreText, sizeof(scoreText), "Score: %d", score);
 
   int textWidth = MeasureText(scoreText, FONT_SIZE);
   int posX = WIDTH - SCORE_PADDING;
@@ -179,7 +183,7 @@ void DrawScore() {
 
 void DrawLives() {
   char livesText[50];
-  sprintf(livesText, "Lives: %d", lives);
+  snprintf(livesText, sizeof(livesText), "Lives: %d", lives);
 
   int textWidth = MeasureText(livesText, FONT_SIZE);
   int posX = WIDTH - 265;
@@ -189,10 +193,8 @@ void DrawLives() {
 
 void CheckForNextLevel() {
   if (bricksLeft == 0) {
-    ResetGame();
     level++;
-    speedIncrement += SPEED_INCREMENT;
-    return;
+    StartLevel();
   }
 }
 
@@ -227,30 +229,39 @@ void DrawGame(void) {
 }
 
 void UpdateGameFrame(void) {
-  HandleArrowKeysPressed();
+  static float accumulator = 0.0f;
+
   HandleSpaceKeyPressed();
+
+  // Cap the frame time so a long stall doesn't cause a burst of ticks
+  accumulator += fminf(GetFrameTime(), MAX_FRAME_TIME);
+
+  while (accumulator >= TICK) {
+    UpdateTick();
+    accumulator -= TICK;
+  }
+}
+
+void UpdateTick(void) {
+  HandleArrowKeysPressed();
+  UpdateParticles();
 
   if (gameState == Init) {
     HandleBricksFade();
+    ResetBall();
   }
 
   if (gameState == Running) {
-    UpdateParticles();
+    ball.position.x += ball.velocity.x * TICK;
+    ball.position.y += ball.velocity.y * TICK;
 
     if (HandleBordersCollision()) {
       return;
     }
 
     HandleBarCollision();
-
-    if (HandleBricksCollision()) {
-      CheckForNextLevel();
-      return;
-    }
-
-    ball.position.x += ball.velocity.x;
-    ball.position.y -= ball.velocity.y;
-    ball.velocity.y += GRAVITY;
+    HandleBricksCollision();
+    CheckForNextLevel();
   }
 }
 
@@ -275,8 +286,8 @@ void SpawnParticles(Vector2 position, int count, Color color) {
       }
 
       particle->position = position;
-      particle->velocity = (Vector2){(float)(rand() % 100 - 50) / 10.0f,
-                                     (float)(rand() % 100 - 50) / 10.0f};
+      particle->velocity = (Vector2){(float)GetRandomValue(-300, 300),
+                                     (float)GetRandomValue(-300, 300)};
       particle->color = color;
       particle->radius = PARTICLE_RADIUS;
       particle->lifespan = PARTICLE_LIFESPAN;
@@ -284,12 +295,6 @@ void SpawnParticles(Vector2 position, int count, Color color) {
       particle->fade = 1.0f;
       break;
     }
-  }
-}
-
-void ResetParticles(void) {
-  for (int i = 0; i < MAX_PARTICLES; i++) {
-    particles[i].active = false;
   }
 }
 
@@ -310,7 +315,7 @@ void HandleBricksFade(void) {
         continue;
       }
 
-      brick->fade += 0.01f;
+      brick->fade = fminf(brick->fade + TICK / BRICK_FADE_TIME, 1.0f);
     }
   }
 }
@@ -331,80 +336,70 @@ void DestroyBrick(Brick *brick) {
 }
 
 void HandleBarCollision() {
-  if (!CheckCollisionCircleRec(ball.position, ball.radius, bar)) {
+  // Only a ball falling onto the upper half of the bar bounces
+  if (ball.velocity.y <= 0 || ball.position.y > bar.y + bar.height / 2.0f ||
+      !CheckCollisionCircleRec(ball.position, ball.radius, bar)) {
     return;
   }
 
   // Move ball back to prevent sticking
   ball.position.y = INITIAL_BALL_Y;
-  ball.velocity.y *= -1;
 
-  // Calculate offset from bar center
+  // Bounce angle depends on where the ball hits the bar, speed stays constant
   float barCenter = bar.x + (bar.width / 2.0f);
-  float distanceFromCenter = ball.position.x - barCenter;
+  float offset = (ball.position.x - barCenter) / (bar.width / 2.0f);
+  float angle = fmaxf(-1.0f, fminf(offset, 1.0f)) * MAX_BOUNCE_ANGLE;
+  float speed = GetBallSpeed();
 
-  // Change X velocity proportionally based on where the ball hits the bar
-  ball.velocity.x = distanceFromCenter * 0.05f;
+  ball.velocity.x = speed * sinf(angle);
+  ball.velocity.y = -speed * cosf(angle);
 
   PlaySound(hitBarSound);
 }
 
-bool HandleBricksCollision(void) {
-  // Get ball boundaries
-  float ballLeft = ball.position.x - ball.radius;
-  float ballRight = ball.position.x + ball.radius;
-  float ballTop = ball.position.y - ball.radius;
-  float ballBottom = ball.position.y + ball.radius;
+void BounceOffRect(Rectangle rect) {
+  // Vector from the closest point of the rectangle to the ball center
+  float dx = ball.position.x -
+             fmaxf(rect.x, fminf(ball.position.x, rect.x + rect.width));
+  float dy = ball.position.y -
+             fmaxf(rect.y, fminf(ball.position.y, rect.y + rect.height));
 
+  bool approachingX = dx * ball.velocity.x < 0;
+  bool approachingY = dy * ball.velocity.y < 0;
+
+  // Only flip an axis along which the ball is actually approaching. On a corner
+  // hit where both qualify, take the one facing the ball the most.
+  if (approachingX && (!approachingY || fabsf(dx) > fabsf(dy))) {
+    ball.velocity.x *= -1;
+  } else if (approachingY) {
+    ball.velocity.y *= -1;
+  }
+}
+
+void HandleBricksCollision(void) {
   for (int i = 0; i < ROWS_COUNT; i++) {
     for (int j = 0; j < COLS_COUNT; j++) {
       Brick *brick = &bricks[i][j];
 
-      if (!brick->active) {
+      if (!brick->active ||
+          !CheckCollisionCircleRec(ball.position, ball.radius, brick->rect)) {
         continue;
       }
 
-      if (!CheckCollisionCircleRec(ball.position, ball.radius, brick->rect)) {
-        continue;
-      }
-
-      // Get brick boundaries
-      float brickLeft = brick->rect.x;
-      float brickRight = brick->rect.x + brick->rect.width;
-      float brickTop = brick->rect.y;
-      float brickBottom = brick->rect.y + brick->rect.height;
-
-      // Calculate the overlap on each side of the brick
-      float overlapLeft = ballRight - brickLeft;
-      float overlapRight = brickRight - ballLeft;
-      float overlapTop = ballBottom - brickTop;
-      float overlapBottom = brickBottom - ballTop;
-
-      // Determine the minimum overlap to find the collision side
-      float minOverlap = fminf(fminf(overlapLeft, overlapRight),
-                               fminf(overlapTop, overlapBottom));
-
-      // Adjust ball velocity based on collision side
-      if (minOverlap == overlapLeft || minOverlap == overlapRight) {
-        ball.velocity.x *= -1;
-      } else if (minOverlap == overlapTop || minOverlap == overlapBottom) {
-        ball.velocity.y *= -1;
-      }
-
+      BounceOffRect(brick->rect);
       DestroyBrick(brick);
-      return true;
+      return;
     }
   }
-
-  return false;
 }
 
 void HandleBottomCollision(void) {
   PlaySound(looseSound);
+  lives--;
 
-  if (lives > 1) {
-    lives--;
-    ResetGame();
+  if (lives > 0) {
+    // Destroyed bricks stay destroyed
+    StartRound();
     return;
   }
 
@@ -437,32 +432,36 @@ bool HandleBordersCollision(void) {
 }
 
 void UpdateParticles() {
-  float deltaTime = GetFrameTime();
-
   for (int i = 0; i < MAX_PARTICLES; i++) {
     Particle *particle = &particles[i];
 
-    if (particle->active) {
-      particle->position.x += particle->velocity.x * deltaTime * 60;
-      particle->position.y += particle->velocity.y * deltaTime * 60;
-      particle->velocity.y += GRAVITY * deltaTime * 60;
+    if (!particle->active) {
+      continue;
+    }
 
-      // Decrease lifespan
-      particle->lifespan -= deltaTime;
-      particle->fade -= 0.01f;
+    particle->position.x += particle->velocity.x * TICK;
+    particle->position.y += particle->velocity.y * TICK;
+    particle->velocity.y += PARTICLE_GRAVITY * TICK;
 
-      if (particle->lifespan <= 0) {
-        particle->active = false;
-      }
+    particle->lifespan -= TICK;
+    particle->fade = particle->lifespan / PARTICLE_LIFESPAN;
+
+    if (particle->lifespan <= 0) {
+      particle->active = false;
     }
   }
 }
 
+float GetBallSpeed(void) {
+  return fminf(BALL_SPEED + (level - 1) * SPEED_INCREMENT, MAX_BALL_SPEED);
+}
+
+// Put the ball on the bar, ready to be launched straight up
 void ResetBall() {
-  ball.position.x = INITIAL_BALL_X;
+  ball.position.x = bar.x + bar.width / 2.0f;
   ball.position.y = INITIAL_BALL_Y;
   ball.velocity.x = 0.0f;
-  ball.velocity.y = BALL_SPEED + speedIncrement;
+  ball.velocity.y = -GetBallSpeed();
 }
 
 Color LerpColor(Color startColor, Color endColor, float t) {
@@ -486,14 +485,17 @@ void DrawBricks() {
   }
 }
 
-void ResetGame() {
+void StartRound() {
   gameState = Init;
-  ResetParticles();
-  ResetBall();
-  ResetBricks();
-  PlaySound(resetSound);
-  bricksLeft = ROWS_COUNT * COLS_COUNT;
   ball.active = true;
+  ResetBall();
+}
+
+void StartLevel() {
+  ResetBricks();
+  bricksLeft = ROWS_COUNT * COLS_COUNT;
+  PlaySound(resetSound);
+  StartRound();
 }
 
 void UnloadSounds() {
@@ -504,13 +506,15 @@ void UnloadSounds() {
 }
 
 void HandleArrowKeysPressed() {
-  if (IsKeyDown(KEY_LEFT) && bar.x > 0) {
-    bar.x -= BAR_SPEED;
+  if (IsKeyDown(KEY_LEFT)) {
+    bar.x -= BAR_SPEED * TICK;
   }
 
-  if (IsKeyDown(KEY_RIGHT) && bar.x < WIDTH - bar.width) {
-    bar.x += BAR_SPEED;
+  if (IsKeyDown(KEY_RIGHT)) {
+    bar.x += BAR_SPEED * TICK;
   }
+
+  bar.x = fmaxf(0.0f, fminf(bar.x, WIDTH - bar.width));
 }
 
 void FadeInBricks(void) {
@@ -537,11 +541,10 @@ void HandleSpaceKeyPressed() {
     case Running:
       break;
     case GameOver:
-      ResetGame();
       score = 0;
-      speedIncrement = 0;
       level = 1;
       lives = 3;
+      StartLevel();
       break;
     }
   }
@@ -613,8 +616,10 @@ void InitSounds() {
 }
 
 void InitGame() {
+  SetConfigFlags(FLAG_VSYNC_HINT);
   InitWindow(WIDTH, HEIGHT, "Arkanoid");
-  SetTargetFPS(100);
+  // Fallback limit in case the driver ignores vsync
+  SetTargetFPS(240);
   InitAudioDevice();
   InitSounds();
   InitBricks();
@@ -628,18 +633,6 @@ void InitGame() {
   bar.width = BAR_WIDTH;
   bar.height = BAR_HEIGHT;
 
-  Vector2 ballVelocity = {
-      .x = 0.0f,
-      .y = BALL_SPEED,
-  };
-
-  Vector2 ballPosition = {
-      .x = INITIAL_BALL_X,
-      .y = INITIAL_BALL_Y,
-  };
-
-  ball.position = ballPosition;
-  ball.velocity = ballVelocity;
   ball.radius = BALL_RADIUS;
-  ball.active = true;
+  StartRound();
 }
